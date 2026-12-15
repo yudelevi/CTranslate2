@@ -373,6 +373,17 @@ namespace ctranslate2 {
     CPU_ISA_DISPATCH((cpu::log<ISA>(x, y, size)));
   }
 
+
+  template<>
+  template<>
+  void primitives<Device::CPU>::sqr(const float* x, float* y, dim_t size) {
+#ifdef CT2_WITH_MKL
+    if (cpu::mayiuse_mkl())
+      return vsSqr(size, x, y);
+#endif
+    CPU_ISA_DISPATCH((cpu::sqr<ISA>(x, y, size)));
+  }
+
   template<>
   template<>
   void primitives<Device::CPU>::cos(const float* x, float* y, dim_t size) {
@@ -423,6 +434,22 @@ namespace ctranslate2 {
           const auto score = previous_scores[read_index];
           scores[write_index] = (score < T(0) ? score * penalty : score / penalty);
         }
+      }
+    });
+  }
+
+  template<>
+  template <typename T>
+  void primitives<Device::CPU>::mask_attention_window(T* scores, const int32_t* lengths, dim_t rows,
+                                                       dim_t queries, dim_t keys,
+                                                       dim_t offset, dim_t window) {
+    cpu::parallel_for(0, rows, 1, [&](dim_t begin, dim_t end) {
+      for (dim_t row = begin; row < end; ++row) {
+        dim_t position = offset + row % queries + 1;
+        if (lengths)
+          position = std::min(position, dim_t(std::max(0, lengths[row])));
+        const dim_t first = std::min(keys, std::max<dim_t>(0, position - window));
+        std::fill_n(scores + row * keys, first, T(-std::numeric_limits<float>::infinity()));
       }
     });
   }
@@ -757,24 +784,21 @@ namespace ctranslate2 {
       float *tmp_c = nullptr;
 
       ruy::MulParams<float, float> mul_params;
-      
+
       if (beta != 0.0f) {
-        // this block sets `(beta / alpha) * c` as bias
-        // and multiplication by `alpha` below generates correct value:
-        // C <- alpha * (AB + (beta/alpha) * C)
-        //   <- alpha * AB + beta * C
-        // there is no guard for alpha = 0.0 case, as it is unlikely to
-        // call this function with that value.
-        auto beta_prime = beta / alpha;
+        // ruy::Mul overwrites C and a ruy bias is a per-row vector, so keep beta * C aside.
         tmp_c = static_cast<float*>(allocator.allocate(m * n * sizeof (float)));
-        mul(beta_prime, c, tmp_c, m * n);
-        mul_params.set_bias(tmp_c);
+        mul(beta, c, tmp_c, m * n);
       }
 
       ruy::Mul(lhs, rhs, mul_params, context, &dst);
 
       if (alpha != 1.0f) {
         mul(alpha, c, m * n);
+      }
+
+      if (tmp_c) {
+        add(tmp_c, c, m * n);
       }
 
       if (tmp_c) {
@@ -1216,6 +1240,8 @@ namespace ctranslate2 {
                                         T* b);
 
   DECLARE_ALL_TYPES(DECLARE_IMPL)
+
+  template void primitives<Device::CPU>::mask_attention_window(float*, const int32_t*, dim_t, dim_t, dim_t, dim_t, dim_t);
 
 #define DECLARE_IMPL_NO_FLOAT(T)                                        \
   template T                                                            \
