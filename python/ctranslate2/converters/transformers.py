@@ -2622,7 +2622,6 @@ class Gemma3Loader(ModelLoader):
             rotary_base=rope_local_base_freq,  # Default to local base freq
             num_heads_kv=num_heads_kv,
             head_dim=head_dim,
-            sliding_window=sliding_window,  # Default to local sliding window
             pre_post_layer_norm=True,
             quant_type=quant_type,
             quant_group_size=quant_group_size,
@@ -2658,6 +2657,7 @@ class Gemma3Loader(ModelLoader):
                 layer.self_attention.sliding_window = np.dtype("int32").type(
                     sliding_window
                 )
+                layer.self_attention.absolute_window = sliding_window > 0
 
         text_model = getattr(model.model, "language_model", model.model)
         self.set_decoder(spec.decoder, text_model, quant_type)
@@ -2788,6 +2788,8 @@ class Gemma4Loader(ModelLoader):
 
     def get_model_spec(self, model):
         text_config = getattr(model.config, "text_config", model.config)
+        # Transformers >= 5.15 raises on global reads of per-layer attributes.
+        text_config.allow_global_per_layer_attribute_access = True
         num_layers = text_config.num_hidden_layers
         num_heads = text_config.num_attention_heads
         num_heads_kv = getattr(text_config, "num_key_value_heads", num_heads)
@@ -2809,6 +2811,16 @@ class Gemma4Loader(ModelLoader):
 
         # num_global_key_value_heads overrides num_key_value_heads for full-attention layers
         num_global_kv_heads = getattr(text_config, "num_global_key_value_heads", None)
+        if hasattr(text_config, "per_layer_config") and "full_attention" in (
+            text_config.layer_types or []
+        ):  # Newer Transformers keep the global values only as per-layer overrides.
+            full = text_config.per_layer_config[
+                text_config.layer_types.index("full_attention")
+            ]
+            global_head_dim, num_global_kv_heads = (
+                full.head_dim,
+                full.num_key_value_heads,
+            )
 
         # attention_k_eq_v: full-attention layers reuse key projection as value projection
         attention_k_eq_v = getattr(text_config, "attention_k_eq_v", False)
@@ -2892,8 +2904,7 @@ class Gemma4Loader(ModelLoader):
             v_norm=True,
         )
 
-        # Set it to 0 so the decoder processes all tokens at once; per-layer sliding_window
-        # set below handles KV-cache trimming for sliding-attention layers.
+        # Process all tokens at once and apply the window per attention layer.
         spec.decoder.sliding_window = np.dtype("int32").type(0)
 
         self._layer_types = layer_types
@@ -2926,6 +2937,7 @@ class Gemma4Loader(ModelLoader):
                 layer.self_attention.sliding_window = np.dtype("int32").type(
                     sliding_window
                 )
+                layer.self_attention.absolute_window = sliding_window > 0
 
         text_config = getattr(model.config, "text_config", model.config)
         final_softcap = getattr(text_config, "final_logit_softcapping", None)
@@ -4691,6 +4703,9 @@ class T5GemmaLoader(ModelLoader):
                 qkv_split_layers[2], layer.self_attn.v_proj, quant_type=quant_type
             )
             utils.fuse_linear(layer_spec.self_attention.linear[0], qkv_split_layers)
+            softcap = getattr(encoder_config, "attn_logit_softcapping", None)
+            if softcap:
+                layer_spec.self_attention.attn_logit_softcapping = np.float32(softcap)
             self.set_linear(
                 layer_spec.self_attention.linear[1],
                 layer.self_attn.o_proj,
@@ -4753,6 +4768,9 @@ class T5GemmaLoader(ModelLoader):
                 qkv_split_layers[2], layer.self_attn.v_proj, quant_type=quant_type
             )
             utils.fuse_linear(layer_spec.self_attention.linear[0], qkv_split_layers)
+            softcap = getattr(decoder_config, "attn_logit_softcapping", None)
+            if softcap:
+                layer_spec.self_attention.attn_logit_softcapping = np.float32(softcap)
             self.set_linear(
                 layer_spec.self_attention.linear[1],
                 layer.self_attn.o_proj,
@@ -4769,6 +4787,10 @@ class T5GemmaLoader(ModelLoader):
                 layer_spec.external_post_encoder_attention_layer_norm,
                 layer.post_cross_attn_layernorm,
             )
+
+            softcap = getattr(decoder_config, "attn_logit_softcapping", None)
+            if softcap:
+                layer_spec.attention.attn_logit_softcapping = np.float32(softcap)
 
             # Cross-attention Q projection
             self.set_linear(
