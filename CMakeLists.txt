@@ -142,6 +142,7 @@ set(SOURCES
   src/layers/attention.cc
   src/layers/drama/gated_self_attention.cc
   src/layers/flash_attention.cc
+  src/layers/omnivoice.cc
   src/layers/common.cc
   src/layers/drama/drama_projection.cc
   src/layers/drama/moe.cc
@@ -155,6 +156,7 @@ set(SOURCES
   src/layers/drama/fish_dac_transformer.cc
   src/layers/drama/fish_dac_upsample.cc
   src/layers/decoder.cc
+  src/layers/gated_delta_net_attention.cc
   src/layers/transformer.cc
   src/layers/wav2vec2.cc
   src/layers/wav2vec2bert.cc
@@ -166,11 +168,13 @@ set(SOURCES
   src/models/drama3.cc
   src/models/drama3_memory.cc
   src/models/model_factory.cc
+  src/models/omnivoice.cc
   src/models/model_reader.cc
   src/models/sequence_to_sequence.cc
   src/models/transformer.cc
   src/models/wav2vec2.cc
   src/models/wav2vec2bert.cc
+  src/models/silero_vad.cc
   src/models/whisper.cc
   src/ops/activation.cc
   src/ops/add.cc
@@ -257,6 +261,10 @@ set(SOURCES
   src/ops/awq/gemv.cc
   src/ops/awq/gemv_cpu.cc
   src/ops/sum.cc
+  src/ops/audio_embedding.cc
+  src/ops/audio_embedding_cpu.cc
+  src/ops/omnivoice_unmask.cc
+  src/ops/omnivoice_unmask_cpu.cc
   src/padder.cc
   src/profiler.cc
   src/random.cc
@@ -271,6 +279,8 @@ set(SOURCES
   src/vocabulary_map.cc
 )
 set(CUDA_SOURCES
+  src/ops/audio_embedding_gpu.cu
+  src/ops/omnivoice_unmask_gpu.cu
   src/ops/causal_depthwise_conv1d_gpu.cu
   src/ops/conv_transpose1d_gpu.cu
   src/ops/gated_delta_net_gpu.cu
@@ -677,6 +687,7 @@ if (WITH_CUDA)
   if (WITH_FLASH_ATTN)
     add_definitions(-DCT2_WITH_FLASH_ATTN)
     list(APPEND SOURCES
+      src/ops/fused_attention_gpu.cu
       src/ops/flash-attention/flash_fwd_hdim32_bf16_sm80.cu
       src/ops/flash-attention/flash_fwd_hdim32_fp16_sm80.cu
       src/ops/flash-attention/flash_fwd_hdim64_bf16_sm80.cu
@@ -776,19 +787,6 @@ elseif(WITH_HIP)
   find_package(rocthrust REQUIRED)
   find_package(hipcub REQUIRED)
 
-  list(REMOVE_ITEM SOURCES
-    src/ops/awq/dequantize.cc
-    src/ops/awq/dequantize_cpu.cc
-    src/ops/awq/gemm.cc
-    src/ops/awq/gemm_cpu.cc
-    src/ops/awq/gemv.cc
-    src/ops/awq/gemv_cpu.cc
-  )
-  list(REMOVE_ITEM CUDA_SOURCES
-    src/ops/awq/gemm_gpu.cu
-    src/ops/awq/gemv_gpu.cu
-    src/ops/awq/dequantize_gpu.cu
-  )
   if(WITH_FLASH_ATTN)
     message(FATAL_ERROR "WITH_HIP=ON incompatible with WITH_FLASH_ATTN=ON")
   endif()
@@ -862,6 +860,10 @@ if(WITH_MPS)
   target_compile_definitions(${PROJECT_NAME} PUBLIC CT2_WITH_MPS)
 
   set(MPS_SOURCES
+    src/ops/audio_embedding_mps.mm
+    src/ops/omnivoice_unmask_mps.mm
+    src/ops/snake_mps.mm
+    src/ops/conv_transpose1d_mps.mm
     src/mps/allocator.mm
     src/mps/kernels.mm
     src/mps/ops_utils.mm
@@ -871,12 +873,14 @@ if(WITH_MPS)
     src/ops/alibi_add_mps.mm
     src/ops/beam_search_topk_mps.mm
     src/ops/bias_add_mps.mm
+    src/ops/causal_depthwise_conv1d_mps.mm
     src/ops/concat_mps.mm
     src/ops/conv1d_mps.mm
     src/ops/dequantize_mps.mm
     src/ops/gather_mps.mm
     src/ops/gemm_mps.mm
     src/ops/fused_attention_mps.mm
+    src/ops/gated_delta_net_mps.mm
     src/ops/gumbel_max_mps.mm
     src/ops/layer_norm_mps.mm
     src/ops/mean_mps.mm

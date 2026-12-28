@@ -394,7 +394,8 @@ namespace ctranslate2 {
 
     ComputeType Model::infer_compute_type() const {
       DataType weight_type = DataType::FLOAT32;
-      DataType other_type = DataType::FLOAT32;
+      bool has_float16 = false;
+      bool has_bfloat16 = false;
 
       for (const auto& variable_pair : _variable_index) {
         const std::string& name = variable_pair.first;
@@ -406,10 +407,18 @@ namespace ctranslate2 {
           if (is_float_type(weight_type) || !is_float_type(variable.dtype()))
             weight_type = variable.dtype();
         } else if (is_convertible(variable, name)) {
-          other_type = variable.dtype();
+          if (variable.dtype() == DataType::FLOAT16)
+            has_float16 = true;
+          if (variable.dtype() == DataType::BFLOAT16)
+            has_bfloat16 = true;
         }
       }
 
+      // Some INT8 models keep individual parameters in FP32 (e.g. Wav2Vec2).
+      // Use the half type if unambiguous, otherwise fall back to FP32.
+      DataType other_type = DataType::FLOAT32;
+      if (has_float16 != has_bfloat16)
+        other_type = has_float16 ? DataType::FLOAT16 : DataType::BFLOAT16;
       return data_type_to_compute_type(weight_type, other_type);
     }
 
@@ -653,6 +662,10 @@ namespace ctranslate2 {
       bool multi_query_attention = false;
       if (tensor_parallel)
       {
+        // The tensor-parallel splitter only handles [Q | K | V] projections.
+        if (model->config.contains("output_gate") && model->config.at("output_gate").get<bool>())
+          throw std::invalid_argument(
+            "Tensor parallelism is not supported for gated self-attention");
 
         if (model->config.contains("multi_query_attention"))
           multi_query_attention = model->config["multi_query_attention"];
@@ -663,6 +676,17 @@ namespace ctranslate2 {
 
       if (model->config.contains("quantization_type"))
         model->set_quant_method(model->config["quantization_type"]);
+
+#if defined(CT2_WITH_CUDA) && !defined(CT2_USE_HIP)
+      if (device == Device::CUDA && (model->quant_method() == QUANTIZATION_TYPE::AWQ_GEMM
+                                     || model->quant_method() == QUANTIZATION_TYPE::AWQ_GEMV)) {
+        const auto& properties = cuda::get_device_properties(device_index);
+        if (properties.major < 7 || (properties.major == 7 && properties.minor < 5))
+          throw std::runtime_error(spdlog::fmt_lib::format(
+            "AWQ requires CUDA compute capability 7.5 or higher; device {} ({}) has {}.{}.",
+            device_index, properties.name, properties.major, properties.minor));
+      }
+#endif
 
       for (uint32_t i = 0; i < num_variables; ++i) {
         auto name = consume<std::string>(model_file);
